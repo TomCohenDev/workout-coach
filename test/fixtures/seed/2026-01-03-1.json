@@ -1,0 +1,9 @@
+{
+  "id": "2026-01-03-pull",
+  "date": "2026-01-03",
+  "text": "Pull: pull-ups 3x6 bodyweight",
+  "entries": [
+    { "exercise": "Pull-Up", "said_as": "pull-ups", "kind": "bodyweight", "muscles": ["lats", "biceps"], "equipment": "body only",
+      "sets": [{ "reps": 6 }, { "reps": 6 }, { "reps": 6 }] }
+  ]
+}

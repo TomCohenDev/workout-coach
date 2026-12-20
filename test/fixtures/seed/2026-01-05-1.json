@@ -1,0 +1,12 @@
+{
+  "id": "2026-01-05-push",
+  "date": "2026-01-05",
+  "text": "Push day: bench press 60 kg 3x8, then overhead press 40 kg for 3 sets (reps not counted)",
+  "notes": "Sample seed for tests.",
+  "entries": [
+    { "exercise": "Barbell Bench Press", "said_as": "bench press", "kind": "weight", "muscles": ["chest", "triceps", "shoulders"], "equipment": "barbell", "library_id": "Barbell_Bench_Press_-_Medium_Grip",
+      "sets": [{ "reps": 8, "weight_kg": 60 }, { "reps": 8, "weight_kg": 60 }, { "reps": 8, "weight_kg": 60 }] },
+    { "exercise": "Overhead Press", "said_as": "overhead press", "kind": "weight", "muscles": ["shoulders", "triceps"], "equipment": "barbell",
+      "sets": [{ "weight_kg": 40 }, { "weight_kg": 40 }, { "weight_kg": 40 }] }
+  ]
+}
