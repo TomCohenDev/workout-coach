@@ -70,7 +70,7 @@ export async function runDailyReview(db: Db, userId: number, date: string, opts:
         system: COACH_SYSTEM,
         prompt: `${REVIEW_TASK}\nTODAY: ${date}\n<data>${buildCoachContext(db, userId, date)}</data>`,
         schema: reviewSchema,
-        effort: 'high',
+        effort: 'medium',
         timeoutMs: 10 * 60_000,
       }),
     'slow',

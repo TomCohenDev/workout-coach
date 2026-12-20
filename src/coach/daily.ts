@@ -168,7 +168,7 @@ If UPCOMING_PLANS has a plan for today, keep it as today's plan (it was agreed i
 Number sources from 1. Put new evidence you looked up into research_notes (topic, 2-3 sentence summary, urls) so it can be reused.
 <data>${buildCoachContext(db, userId, date)}</data>`,
       schema: reportSchema,
-      effort: 'high',
+      effort: 'medium',
       tools: ['WebSearch', 'WebFetch'],
       timeoutMs: 15 * 60_000,
     }),

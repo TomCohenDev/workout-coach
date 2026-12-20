@@ -1,26 +1,13 @@
-import { mkdir, writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import { z } from 'zod';
 import { askClaude } from '../ai/claude.js';
 import { enqueue } from '../ai/queue.js';
 import type { Db } from '../db.js';
-import { cacheLibraryImages, type LibraryEntry, libraryEntry, searchLibrary } from '../library.js';
-import { sanitizeSvg } from '../svg.js';
+import { cacheLibraryImages, library, type LibraryEntry, libraryEntry, searchLibrary } from '../library.js';
 import { type Exercise, getExercise } from './resolve.js';
 
-const pickSchema = z.object({ library_id: z.string().nullable() });
-const svgSchema = z.object({ start: z.string(), end: z.string() });
-
-export const SVG_STYLE = `Draw two simple, clean pictograms of a person doing this exercise, showing the motion: "start" is the
-starting position and "end" the end of the movement, with identical framing so they can be flipped between as an
-animation. Each is a single inline SVG: viewBox="0 0 512 512", no width/height attributes, transparent background,
-strokes and fills in currentColor only (one colour), stroke-width 14, round line caps and joins, a stick-figure-like
-but well-proportioned person, the machine or equipment if any, no text, no gradients, no scripts.
-Return JSON {"start": "<svg ...>...</svg>", "end": "<svg ...>...</svg>"}.`;
-
 /**
- * Finds pictures of the movement for an exercise: the free library first (start and end photos), then two
- * Claude-drawn SVG frames; 'none' if both fail. Two small low-effort calls at most, once per new exercise.
+ * Finds pictures of the movement for an exercise from the free library (start and end photos): a clear name match
+ * without Claude, else Claude picks the closest movement from the whole library; 'none' when nothing is similar.
  */
 // Common names that differ from the library's ("back squat" is its "barbell squat").
 const ALIASES: [RegExp, string][] = [
@@ -58,12 +45,14 @@ export function pickLibraryEntry(ex: Pick<Exercise, 'name_en' | 'equipment' | 'l
   return fits.find((c) => words(c.name).join(' ') === q.join(' ')) ?? fits[0] ?? null;
 }
 
-const lastTry = new Map<number, number>();
+const lastTryByDb = new WeakMap<Db, Map<number, number>>();
 const RETRY_AFTER_MS = 24 * 3_600_000;
 
 export async function assignImage(db: Db, exerciseId: number, mediaDir: string): Promise<void> {
   const ex = getExercise(db, exerciseId);
   if (!ex || ex.image_source === 'photo') return;
+  const lastTry = lastTryByDb.get(db) ?? new Map<number, number>();
+  lastTryByDb.set(db, lastTry);
   // At most one lookup per exercise per day, so a failing one doesn't spend Claude calls every 10 minutes.
   if (Date.now() - (lastTry.get(exerciseId) ?? 0) < RETRY_AFTER_MS) return;
   lastTry.set(exerciseId, Date.now());
@@ -72,50 +61,55 @@ export async function assignImage(db: Db, exerciseId: number, mediaDir: string):
       .prepare('UPDATE exercises SET image_path = ?, image_frames = ?, image_source = ?, library_id = COALESCE(?, library_id) WHERE id = ? AND image_source != ?')
       .run(frames[0] ?? null, JSON.stringify(frames.length > 1 ? frames : []), source, libraryId, exerciseId, 'photo');
   try {
-    const direct = pickLibraryEntry(ex);
-    if (direct) {
-      const frames = await cacheLibraryImages(direct, mediaDir);
-      if (frames.length) return void set(frames, 'library', direct.id);
+    const entry = pickLibraryEntry(ex) ?? (await pickClosestLibrary([{ name: ex.name_en, equipment: ex.equipment, muscles: ex.muscles }])).get(ex.name_en);
+    if (entry) {
+      const frames = await cacheLibraryImages(entry, mediaDir);
+      if (frames.length) return void set(frames, 'library', entry.id);
     }
-    const candidates = searchLibrary(ex.name_en, 10);
-    if (candidates.length) {
-      const pick = await enqueue(() =>
-        askClaude({
-          purpose: 'image-pick',
-          system: 'You match a gym exercise to the same movement in an exercise library. Pick a candidate only if it is the same exercise (same movement and equipment); otherwise null.',
-          prompt: `EXERCISE: ${JSON.stringify({ name: ex.name_en, equipment: ex.equipment, muscles: ex.muscles })}\nCANDIDATES: ${JSON.stringify(candidates.map((c) => ({ id: c.id, name: c.name, equipment: c.equipment })))}`,
-          schema: pickSchema,
-          effort: 'low',
-          timeoutMs: 90_000,
-        }),
-      );
-      const entry = pick.data.library_id ? libraryEntry(pick.data.library_id) : undefined;
-      if (entry) {
-        const frames = await cacheLibraryImages(entry, mediaDir);
-        if (frames.length) return void set(frames, 'library', entry.id);
-      }
-    }
-    const drawn = await enqueue(() =>
-      askClaude({ purpose: 'image-svg', system: SVG_STYLE, prompt: `Exercise: ${ex.name_en} (${ex.equipment ?? 'any equipment'})`, schema: svgSchema, effort: 'low', timeoutMs: 120_000 }),
-    );
-    const frames: string[] = [];
-    await mkdir(path.join(mediaDir, 'generated'), { recursive: true });
-    for (const [i, svg] of [drawn.data.start, drawn.data.end].entries()) {
-      const clean = sanitizeSvg(svg);
-      if (!clean) continue;
-      const rel = `generated/${ex.id}-${Date.now()}-${i}.svg`;
-      await writeFile(path.join(mediaDir, rel), clean);
-      frames.push(rel);
-    }
-    set(frames, frames.length ? 'generated' : 'none');
+    // Nothing similar in the library: no picture (the app shows the name). Drawn pictures looked like stick figures.
+    if (ex.image_source !== 'library') set([], 'none');
   } catch {
-    set([], 'none');
+    /* Claude or the download failed: keep what it has and try again another day */
   }
 }
 
-/** Exercises still without a picture (e.g. Claude was down when they were created). */
+const closestSchema = z.object({ picks: z.array(z.object({ name: z.string(), library_id: z.string().nullable() })) });
+
+/**
+ * One low-effort Claude call that picks, for each exercise, the library entry showing the same movement or the closest
+ * variation, from the whole library (id | name | equipment): name search alone misses synonyms such as
+ * "chest-supported row" = "Dumbbell Incline Row". Names with nothing similar are left out. Throws if the call fails.
+ */
+export async function pickClosestLibrary(items: { name: string; equipment?: string | null; muscles?: string[] }[]): Promise<Map<string, LibraryEntry>> {
+  const out = new Map<string, LibraryEntry>();
+  if (!items.length) return out;
+  const catalogue = library()
+    .filter((e) => e.images.length)
+    .map((e) => `${e.id} | ${e.name} | ${e.equipment ?? '-'}`)
+    .join('\n');
+  const r = await enqueue(() =>
+    askClaude({
+      purpose: 'picture-pick',
+      system:
+        'For each gym exercise, pick the library entry (by id) that shows the same movement: the same exercise, or else the closest variation with the same body position and movement (a machine version may use the free-weight or cable equivalent, e.g. "Chest-Supported Machine Row" = an incline-bench dumbbell row; "Hiking" = walking or trail running). Prefer a picture of a similar movement over none. Use null only when nothing in the library resembles it.',
+      prompt: `EXERCISES: ${JSON.stringify(items)}\nLIBRARY (id | name | equipment):\n${catalogue}`,
+      schema: closestSchema,
+      effort: 'low',
+      timeoutMs: 90_000,
+    }),
+  );
+  const names = new Set(items.map((i) => i.name));
+  for (const p of r.data.picks) {
+    const entry = p.library_id ? libraryEntry(p.library_id) : undefined;
+    if (entry && entry.images.length && names.has(p.name)) out.set(p.name, entry);
+  }
+  return out;
+}
+
+/** Exercises still without a real picture (e.g. Claude was down when they were created). */
 export function exercisesMissingImages(db: Db): number[] {
-  return (db.prepare("SELECT id FROM exercises WHERE image_path IS NULL AND image_source = 'none'").all() as { id: number }[]).map((r) => r.id);
+  // Also drawn (stick-figure) pictures from before: they get a real photo when the library has a similar movement.
+  return (db.prepare("SELECT id FROM exercises WHERE (image_path IS NULL AND image_source = 'none') OR image_source = 'generated'").all() as { id: number }[]).map((r) => r.id);
 }
 
 /** Explicit picture edits have separate files. Only detach photos copied from chat. */

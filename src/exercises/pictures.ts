@@ -1,14 +1,8 @@
 import path from 'node:path';
 import type { Db } from '../db.js';
-import { z } from 'zod';
-import { askClaude } from '../ai/claude.js';
-import { enqueue } from '../ai/queue.js';
-import { cacheLibraryImages, library, libraryEntry } from '../library.js';
-import { pickLibraryEntry } from './image.js';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { cacheLibraryImages } from '../library.js';
+import { pickClosestLibrary, pickLibraryEntry } from './image.js';
 import { json } from '../db.js';
-import { sanitizeSvg } from '../svg.js';
-import { SVG_STYLE } from './image.js';
 import { findExercise, normalizeName } from './resolve.js';
 
 /** A picture for an exercise the coach names (plans, fixes, reviews, chat answers). */
@@ -31,7 +25,7 @@ export async function exercisePictures(db: Db, userId: number, names: string[], 
   const out: Record<string, Picture> = {};
   for (const name of [...new Set(names.map((n) => n.trim()).filter(Boolean))]) {
     const own = findExercise(db, userId, name);
-    if (own?.image_path && own.image_source !== 'none') {
+    if (own?.image_path && own.image_source !== 'none' && own.image_source !== 'generated') {
       out[name] = { image_path: own.image_path, image_frames: own.image_frames, image_source: own.image_source };
       continue;
     }
@@ -58,47 +52,20 @@ export function setAutoPictureFill(on: boolean): void {
   autoFill = on;
 }
 
-const pickSchema = z.object({ picks: z.array(z.object({ name: z.string(), library_id: z.string().nullable() })) });
-
 /**
- * For names the quick match missed: one low-effort Claude call picks the same movement from library candidates for all
- * of them at once. Returns the full map (existing + newly found).
+ * For names the quick match missed: one low-effort Claude call picks the closest movement from the whole library for
+ * all of them at once (results cached per name). Returns the full map (existing + newly found).
  */
 export async function fillMissingPictures(db: Db, userId: number, names: string[], have: Record<string, Picture>, dir = mediaDir, force = false): Promise<Record<string, Picture>> {
   if (!autoFill && !force) return have;
   const missing = [...new Set(names)].filter((n) => !have[n]);
   if (!missing.length) return have;
-  // The whole library (id | name | equipment, ~887 lines): name search alone misses synonyms such as
-  // "chest-supported row" = "Dumbbell Incline Row". One call per batch of missing names, results cached per name.
-  const catalogue = library()
-    .filter((e) => e.images.length)
-    .map((e) => `${e.id} | ${e.name} | ${e.equipment ?? '-'}`)
-    .join('\n');
   try {
-    const r = await enqueue(() =>
-      askClaude({
-        purpose: 'picture-pick',
-        system:
-          'For each gym exercise name, pick the library entry (by id) that shows the same movement: same exercise, or the closest variation with the same body position and equipment (e.g. "Chest-Supported Row" = an incline-bench dumbbell row; a machine version may use the free-weight equivalent). Use null only when nothing shows a similar movement.',
-        prompt: `EXERCISES: ${JSON.stringify(missing)}
-LIBRARY (id | name | equipment):
-${catalogue}`,
-        schema: pickSchema,
-        effort: 'low',
-        timeoutMs: 90_000,
-      }),
-    );
+    const picks = await pickClosestLibrary(missing.map((name) => ({ name })));
     const out = { ...have };
-    for (const p of r.data.picks) {
-      const entry = p.library_id ? libraryEntry(p.library_id) : undefined;
-      if (!entry || !missing.includes(p.name)) continue;
+    for (const [name, entry] of picks) {
       const frames = await cacheLibraryImages(entry, dir);
-      if (frames.length) out[p.name] = toCache(db, p.name, { image_path: frames[0]!, image_frames: frames.length > 1 ? frames : [], image_source: 'library' });
-    }
-    // Still nothing in the library: draw it (two frames), once per name.
-    for (const name of missing.filter((n) => !out[n])) {
-      const drawn = await drawPicture(name, dir);
-      if (drawn) out[name] = toCache(db, name, drawn);
+      if (frames.length) out[name] = toCache(db, name, { image_path: frames[0]!, image_frames: frames.length > 1 ? frames : [], image_source: 'library' });
     }
     void userId;
     return out;
@@ -111,7 +78,8 @@ function fromCache(db: Db, name: string): Picture | null {
   const r = db.prepare('SELECT image_path, image_frames, image_source FROM picture_cache WHERE name = ?').get(normalizeName(name)) as
     | { image_path: string; image_frames: string; image_source: Picture['image_source'] }
     | undefined;
-  return r ? { image_path: r.image_path, image_frames: json.parse(r.image_frames, []), image_source: r.image_source } : null;
+  // Drawn pictures from before don't count: the name gets a real photo instead.
+  return r && r.image_source !== 'generated' ? { image_path: r.image_path, image_frames: json.parse(r.image_frames, []), image_source: r.image_source } : null;
 }
 
 function toCache(db: Db, name: string, p: Picture): Picture {
@@ -119,26 +87,10 @@ function toCache(db: Db, name: string, p: Picture): Picture {
   return p;
 }
 
-const svgSchema = z.object({ start: z.string(), end: z.string() });
-
-async function drawPicture(name: string, dir: string): Promise<Picture | null> {
-  try {
-    const r = await enqueue(() => askClaude({ purpose: 'picture-draw', system: SVG_STYLE, prompt: `Exercise: ${name}`, schema: svgSchema, effort: 'low', timeoutMs: 120_000 }));
-    await mkdir(path.join(dir, 'generated'), { recursive: true });
-    const frames: string[] = [];
-    const slug = normalizeName(name).replace(/[^a-z0-9]+/g, '-').slice(0, 40);
-    for (const [i, svg] of [r.data.start, r.data.end].entries()) {
-      const clean = sanitizeSvg(svg);
-      if (!clean) continue;
-      const rel = `generated/${slug}-${Date.now()}-${i}.svg`;
-      await writeFile(path.join(dir, rel), clean);
-      frames.push(rel);
-    }
-    return frames.length ? { image_path: frames[0]!, image_frames: frames.length > 1 ? frames : [], image_source: 'generated' } : null;
-  } catch {
-    return null;
-  }
-}
+/** A stored picture that still needs replacing: missing, or a drawn picture from before. */
+const needs = (p: Picture | undefined) => !p || p.image_source === 'generated';
+/** Stored pictures without the drawn ones, so those names are looked up again. */
+const real = (pics: Record<string, Picture> | undefined) => Object.fromEntries(Object.entries(pics ?? {}).filter(([, p]) => !needs(p)));
 
 const marked = (text: string) => [...new Set([...text.matchAll(/\[\[([^\]]{2,60})\]\]/g)].map((m) => m[1]!.trim()))];
 
@@ -154,8 +106,8 @@ export async function backfillPictures(db: Db, dir = mediaDir): Promise<number> 
   for (const m of msgs) {
     const p = json.parse<{ pictures?: Record<string, Picture> }>(m.parsed, {});
     const names = marked(m.text);
-    if (!names.some((n) => !p.pictures?.[n])) continue;
-    const have = { ...(p.pictures ?? {}), ...(await exercisePictures(db, m.user_id, names.filter((n) => !p.pictures?.[n]), dir)) };
+    if (!names.some((n) => needs(p.pictures?.[n]))) continue;
+    const have = { ...real(p.pictures), ...(await exercisePictures(db, m.user_id, names.filter((n) => needs(p.pictures?.[n])), dir)) };
     const all = await fillMissingPictures(db, m.user_id, names, have, dir, true);
     db.prepare('UPDATE messages SET parsed = ? WHERE id = ?').run(JSON.stringify({ ...p, exercises: names, pictures: all }), m.id);
     updated++;
@@ -169,8 +121,8 @@ export async function backfillPictures(db: Db, dir = mediaDir): Promise<number> 
     for (const r of rows) {
       const c = json.parse<Record<string, unknown> & { pictures?: Record<string, Picture> }>(r.content, {});
       const names = d.names(c);
-      if (!names.some((n) => !c.pictures?.[n])) continue;
-      const have = { ...(c.pictures ?? {}), ...(await exercisePictures(db, r.user_id, names, dir)) };
+      if (!names.some((n) => needs(c.pictures?.[n]))) continue;
+      const have = { ...real(c.pictures), ...(await exercisePictures(db, r.user_id, names.filter((n) => needs(c.pictures?.[n])), dir)) };
       c.pictures = await fillMissingPictures(db, r.user_id, names, have, dir, true);
       db.prepare(`UPDATE ${d.table} SET content = ? WHERE id = ?`).run(JSON.stringify(c), r.id);
       updated++;

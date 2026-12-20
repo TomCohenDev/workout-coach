@@ -17,15 +17,42 @@ test('dangerous SVG parts are removed', () => {
   assert.equal(sanitizeSvg('<div/>'), null);
 });
 
-test('no library match → Claude draws an SVG that is stored as generated', async () => {
-  fakeClaude([{ library_id: null }, { start: '<svg viewBox="0 0 512 512"><circle r="9"/></svg>', end: '<svg viewBox="0 0 512 512"><circle r="20"/></svg>' }]);
+test('no exact match → the closest library photo, picked from the whole library; never a drawing', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(new Uint8Array([1]))) as typeof fetch;
+  try {
+    const f = fakeClaude([{ picks: [{ name: 'Chest-Supported Machine Row', library_id: 'Dumbbell_Incline_Row' }] }]);
+    const { db, userId } = testDb();
+    const ex = createExercise(db, userId, { name_en: 'Chest-Supported Machine Row', equipment: 'machine', kind: 'weight' });
+    await assignImage(db, ex.id, mkdtempSync(path.join(tmpdir(), 'media-')));
+    const after = getExercise(db, ex.id)!;
+    assert.equal(after.image_source, 'library');
+    assert.match(after.image_path!, /^library\/Dumbbell_Incline_Row/);
+    assert.equal(after.library_id, 'Dumbbell_Incline_Row');
+    assert.match(f.calls()[0]!.input, /Dumbbell_Incline_Row \| /, 'the whole library is offered');
+    assert.equal(f.calls().length, 1, 'no drawing call');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('nothing similar in the library → no picture, no drawing', async () => {
+  const f = fakeClaude([{ picks: [{ name: 'Sled Gizmo Shove', library_id: null }] }]);
   const { db, userId } = testDb();
   const ex = createExercise(db, userId, { name_en: 'Sled Gizmo Shove', kind: 'weight' });
   await assignImage(db, ex.id, mkdtempSync(path.join(tmpdir(), 'media-')));
   const after = getExercise(db, ex.id)!;
-  assert.equal(after.image_source, 'generated');
-  assert.match(after.image_path!, /^generated\/.+\.svg$/);
-  assert.equal(after.image_frames.length, 2, 'start and end frames show the motion');
+  assert.equal(after.image_source, 'none');
+  assert.equal(after.image_path, null);
+  assert.equal(f.calls().length, 1);
+});
+
+test('exercises with drawn pictures are picked up for a real photo', async () => {
+  const { exercisesMissingImages } = await import('../src/exercises/image.js');
+  const { db, userId } = testDb();
+  const ex = createExercise(db, userId, { name_en: 'Hiking', kind: 'bodyweight' });
+  db.prepare("update exercises set image_path = 'generated/1-0.svg', image_source = 'generated' where id = ?").run(ex.id);
+  assert.deepEqual(exercisesMissingImages(db), [ex.id]);
 });
 
 test('a clear library match needs no Claude call at all', async () => {

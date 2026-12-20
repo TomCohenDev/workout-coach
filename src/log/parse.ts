@@ -114,6 +114,6 @@ RECENT CHAT (oldest first; the MESSAGE below may answer a question asked here):
 
 MESSAGE:
 <data>${text}</data>`;
-  const r = await enqueue(() => askClaude({ purpose: 'parse', system: PARSE_SYSTEM, prompt, schema: parsedLogSchema, effort: 'low', timeoutMs: 90_000 }));
+  const r = await enqueue(() => askClaude({ purpose: 'parse', system: PARSE_SYSTEM, prompt, schema: parsedLogSchema, model: 'sonnet', effort: 'low', timeoutMs: 90_000 }));
   return r.data;
 }

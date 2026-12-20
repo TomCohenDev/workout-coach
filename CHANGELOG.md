@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-20: Faster coach replies
+
+- Chat messages are read with Sonnet instead of the copy's default model, so the coach starts answering a few
+  seconds sooner.
+- The daily coach report and the evening review think at medium effort instead of high.
+
+## 2026-12-20: Exercise photos instead of stick figures
+
+- Every exercise now gets a real photo: when the library has no exact match, the closest movement is used (e.g. a
+  chest-supported machine row shows an incline-bench dumbbell row). Stick-figure drawings are no longer made.
+- Existing stick figures, in the exercise list and in past coach messages and plans, are replaced in the background.
+- An exercise with nothing similar in the library shows its name only.
+
 ## 2026-12-20: Muscle parts
 
 - Shoulders, chest, biceps, triceps, neck, calves and abs are now split into parts: front, side and rear delts; upper
