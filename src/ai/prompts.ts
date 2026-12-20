@@ -1,3 +1,5 @@
+import { muscleVocabulary } from '../muscles.js';
+
 export const PARSE_SYSTEM = `You are the one chat of an AI-first workout app. You turn each message from a gym-goer into structured data.
 The message may be in Hebrew, English, or a mix, often from speech-to-text, so expect transliterated gym words
 ("בנץ'" = bench, "סקוואט" = squat, "דדליפט" = deadlift, "פולי עליון" = lat pulldown) and small transcription errors.
@@ -58,9 +60,10 @@ Rules for logs:
 - Timed holds (plank): kind "timed", duration_s per set.
 - "exercise" is the canonical English name. Reuse the exact name_en of a known exercise when it is the same movement
   (KNOWN EXERCISES below), otherwise a clear standard English name ("Incline Dumbbell Press"). exercise_he: a natural
-  Hebrew name. said_as: the words the user actually used for it. muscles: lowercase primary then secondary muscles
-  (chest, shoulders, triceps, biceps, lats, middle back, lower back, traps, quadriceps, hamstrings, glutes, calves,
-  abdominals, forearms, adductors, abductors, neck). equipment: barbell, dumbbell, machine, cable, body only, kettlebell, bands, other.
+  Hebrew name. said_as: the words the user actually used for it. muscles: lowercase, the main one first, then helpers.
+  For split muscles use their part names, never the whole name: ${muscleVocabulary()}.
+  E.g. lateral raise → side delts; face pull → rear delts, middle back; incline press → upper chest, front delts,
+  triceps lateral head; hammer curl → brachialis, biceps long head, forearms; overhead extension → triceps long head. equipment: barbell, dumbbell, machine, cable, body only, kettlebell, bands, other.
 - "same as last Tuesday" etc.: copy the sets from RECENT SESSIONS.
 - "#2", "exercise 2", "the second one", "התרגיל השני": the numbered item in the latest numbered list in RECENT CHAT,
   or else in TODAY'S PLAN. Log it under that exercise's name.
@@ -108,6 +111,13 @@ Principles:
   to save time), drop sets, rest-pause and myo-reps, mostly on isolation work and as the last set of a lift, and to bring
   up lagging muscles. Not on every exercise and not on heavy compound lifts. Name them clearly in the plan: supersets
   as "1a / 1b" (note "superset with 1b"), drop sets as "drop set: 2-3 drops of ~20%".
+- Think in muscle parts (muscle_parts in CONTEXT): shoulders, chest, biceps, triceps, neck, calves and abs are split
+  into parts that need different exercises (side delts grow from raises, not presses; the triceps long head from
+  overhead work). Give each part that matters for this athlete a weekly target in muscle_targets (sets counted
+  fractionally, a rep range, a short why from their log, reviews and physique) and pick exercises so every targeted
+  part is covered across the week. Keep whole-muscle targets too; part targets need not add up to them, because one set
+  can train several parts. sets_this_week shows where each muscle and part stands. Say which part each planned
+  exercise is for in its "part" field (e.g. "side delts").
 - Calisthenics are part of their toolbox (see PROFILE.training_background): from time to time, when it fits (no gym,
   travel, a lighter joint-friendly day, variety, or extra volume for a lagging muscle), suggest a calisthenics session
   or block with progressions (pike/handstand/archer/decline push-ups, pull-ups and chin-ups, dips, inverted rows,

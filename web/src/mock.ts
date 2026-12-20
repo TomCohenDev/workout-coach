@@ -15,13 +15,13 @@ const photos = import.meta.glob("./fixtures/*.jpg", {
 }) as Record<string, string>;
 const date = localDate();
 const list: Exercise[] = [
-  ["Bench press", "לחיצת חזה", "chest,triceps,shoulders"],
-  ["Lat pulldown", "פולי עליון", "lats,biceps,middle back"],
+  ["Bench press", "לחיצת חזה", "mid chest,front delts,triceps lateral head,triceps medial head"],
+  ["Lat pulldown", "פולי עליון", "lats,biceps long head,brachialis,middle back"],
   ["Back squat", "סקוואט", "quadriceps,glutes,lower back"],
   ["Deadlift", "דדליפט", "hamstrings,glutes,lower back,traps"],
-  ["Shoulder press", "לחיצת כתפיים", "shoulders,triceps"],
-  ["Pull-up", "מתח", "lats,biceps,forearms"],
-  ["Plank", "פלאנק", "abdominals"],
+  ["Shoulder press", "לחיצת כתפיים", "front delts,side delts,triceps lateral head"],
+  ["Pull-up", "מתח", "lats,biceps short head,forearms"],
+  ["Plank", "פלאנק", "abs,obliques"],
 ].map(([name_en, name_he, m], i) => ({
   id: i + 1,
   name_en,
@@ -53,7 +53,7 @@ const report: Report = {
     exercises: [
       { name: "Bench press", sets: 3, reps: "5", target_kg: 102.5 },
       { name: "Lat pulldown", sets: 3, reps: "10", target_kg: 55 },
-      { name: "Shoulder press", sets: 3, reps: "8", target_kg: 20 },
+      { name: "Shoulder press", sets: 3, reps: "8", target_kg: 20, part: "front delts" },
     ],
   },
   sources: [
@@ -360,12 +360,25 @@ if (!location.search.includes("nochat")) {
   seed.sort((a, b) => a.created_at.localeCompare(b.created_at));
   for (const m of seed) messages.push({ ...m, id: uid++ });
 }
-const targets: Record<string, { min: number; max: number; basis: "evidence" | "practice"; source: "default" | "coach"; why?: string }> = {};
+const targets: Record<string, { min: number; max: number; basis: "evidence" | "practice"; source: "default" | "coach"; reps?: string; why?: string }> = {};
+// Like the server's muscle vocabulary: split muscles and their parts.
+const parts: Record<string, string[]> = {
+  shoulders: ["front delts", "side delts", "rear delts"],
+  chest: ["upper chest", "mid chest"],
+  biceps: ["biceps long head", "biceps short head", "brachialis"],
+  triceps: ["triceps long head", "triceps lateral head", "triceps medial head"],
+  neck: ["neck flexors", "neck extensors", "neck lateral"],
+  calves: ["gastrocnemius", "soleus"],
+  abdominals: ["abs", "obliques"],
+};
+const wholeOf = (m: string) => Object.keys(parts).find((w) => parts[w].includes(m)) || m;
 for (const m of ["chest", "lats", "middle back", "quadriceps", "hamstrings", "glutes", "shoulders", "biceps", "triceps", "calves"])
   targets[m] = { min: 10, max: 20, basis: "evidence", source: "default" };
 for (const [m, min, max] of [["forearms", 4, 10], ["abdominals", 4, 12], ["adductors", 0, 8], ["abductors", 0, 8], ["traps", 0, 8], ["lower back", 0, 6], ["neck", 0, 6]] as const)
   targets[m] = { min, max, basis: "practice", source: "default" };
 targets.shoulders = { min: 14, max: 22, basis: "evidence", source: "coach", why: "Side delts lag behind the chest: keep shoulders high in the range this block." };
+targets["side delts"] = { min: 10, max: 16, reps: "12-20", basis: "practice", source: "coach", why: "Pressing hardly reaches them: raises twice a week." };
+targets["rear delts"] = { min: 8, max: 12, reps: "15-20", basis: "practice", source: "coach", why: "Balance the pressing." };
 targets.chest = { min: 8, max: 12, basis: "evidence", source: "coach", why: "Chest is a strong point: maintenance volume while shoulders and back catch up." };
 let reviewReady = false;
 const todayReview = {
@@ -420,17 +433,24 @@ function week(d: string) {
   const rows = sets.filter((s) => s.date! >= d && s.date! < addDays(d, 7)),
     days = [...new Set(rows.map((s) => s.date))];
   const volumeByMuscle: Record<string, number> = {},
-    setsByMuscle: Record<string, number> = {};
+    setsByMuscle: Record<string, number> = {},
+    setsByPart: Record<string, number> = {};
   let volume = 0;
   for (const s of rows) {
     const muscles = list[s.exercise_id - 1].muscles,
       kg = s.duration_s ? 0 : s.weight_kg! * s.reps!;
     volume += kg;
-    // Like the server: the first muscle gets a full set, helpers half a set.
+    // Like the server: the first muscle gets a full set, helpers half a set; a set counts once per whole muscle.
+    const whole: Record<string, number> = {};
     muscles.forEach((m, i) => {
-      volumeByMuscle[m] = (volumeByMuscle[m] || 0) + kg;
-      setsByMuscle[m] = (setsByMuscle[m] || 0) + (i ? 0.5 : 1);
+      const w = wholeOf(m);
+      whole[w] = Math.max(whole[w] || 0, i ? 0.5 : 1);
+      if (w !== m) setsByPart[m] = (setsByPart[m] || 0) + (i ? 0.5 : 1);
     });
+    for (const [w, c] of Object.entries(whole)) {
+      volumeByMuscle[w] = (volumeByMuscle[w] || 0) + kg;
+      setsByMuscle[w] = (setsByMuscle[w] || 0) + c;
+    }
   }
   return {
     weekStart: d,
@@ -438,6 +458,7 @@ function week(d: string) {
     sessions: days.length,
     volumeByMuscle,
     setsByMuscle,
+    setsByPart,
     volume,
     sets: rows.length,
   };
@@ -521,7 +542,7 @@ export function fixture(path: string, method: string, data: unknown): unknown {
   }
   if (path.startsWith("progress")) {
     const start = path.split("=")[1];
-    return { thisWeek: week(start), lastWeek: week(addDays(start, -7)), prs, targets };
+    return { thisWeek: week(start), lastWeek: week(addDays(start, -7)), prs, targets, parts };
   }
   if (path === "physique" && method === "POST" && data instanceof FormData) {
     const entry = {

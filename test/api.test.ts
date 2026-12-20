@@ -35,7 +35,9 @@ test('log, see it today, undo it', async () => {
   const ex = (await a.inject({ url: '/api/exercises' })).json().exercises;
   assert.equal(ex.length, 1);
   assert.equal((await a.inject({ url: `/api/exercises/${ex[0].id}` })).statusCode, 200);
-  assert.equal((await a.inject({ url: '/api/progress' })).statusCode, 200);
+  const progress = (await a.inject({ url: '/api/progress' })).json();
+  assert.deepEqual(progress.parts.shoulders, ['front delts', 'side delts', 'rear delts']);
+  assert.equal(typeof progress.thisWeek.setsByPart, 'object');
 });
 
 test('strangers are refused and media paths cannot escape', async () => {

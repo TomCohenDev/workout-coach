@@ -3,6 +3,7 @@ import { type Db, json } from '../db.js';
 import { exercisePictures, fillMissingPictures, type Picture } from '../exercises/pictures.js';
 import { addDays, weekStart } from '../time.js';
 import { saveProgram } from './program.js';
+import { targetInputSchema, type TargetInput } from './targets.js';
 import type { Report } from './daily.js';
 
 /** One day's plan, the same shape as a report's "today". */
@@ -10,7 +11,17 @@ export const dayPlanSchema = z.object({
   train: z.boolean(),
   title: z.string(),
   why: z.string(),
-  exercises: z.array(z.object({ name: z.string(), sets: z.number().int(), reps: z.string(), target_kg: z.number().optional(), note: z.string().optional() })),
+  exercises: z.array(
+    z.object({
+      name: z.string(),
+      sets: z.number().int(),
+      reps: z.string(),
+      target_kg: z.number().optional(),
+      note: z.string().optional(),
+      /** The muscle part this exercise is mainly for, e.g. "side delts". */
+      part: z.string().optional(),
+    }),
+  ),
 });
 export type DayPlan = z.infer<typeof dayPlanSchema>;
 
@@ -22,9 +33,11 @@ export const planChangeSchema = {
       split: z.string(),
       block_weeks: z.number().int().min(1).max(12),
       weeks: z.unknown(),
-      muscle_targets: z.record(z.string(), z.object({ min: z.number(), max: z.number(), why: z.string().optional() })).optional(),
+      muscle_targets: z.record(z.string(), targetInputSchema).optional(),
     })
     .optional(),
+  /** Weekly targets to change (whole muscles or parts): only the keys sent change, null removes one. */
+  muscle_targets: z.record(z.string(), targetInputSchema).optional(),
 };
 
 /** Plans the athlete and coach set for upcoming days (from today on), by date. The daily coach keeps them. */
@@ -59,7 +72,7 @@ export async function applyPlanChanges(
   db: Db,
   userId: number,
   today: string,
-  change: { plan_days?: (DayPlan & { date: string })[]; program?: { split: string; block_weeks: number; weeks: unknown; muscle_targets?: Record<string, { min: number; max: number; why?: string }> } },
+  change: { plan_days?: (DayPlan & { date: string })[]; program?: { split: string; block_weeks: number; weeks: unknown; muscle_targets?: Record<string, TargetInput> } },
 ): Promise<{ dates: string[]; program: boolean }> {
   const last = addDays(today, 13);
   const days = (change.plan_days ?? []).filter((d) => d.date >= today && d.date <= last);

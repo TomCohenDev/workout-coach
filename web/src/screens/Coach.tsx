@@ -95,6 +95,7 @@ export function Plan({
                 <Thumb name={ex.name} pic={find(report.pictures, ex.name)} />
                 <span className="plan-name" dir="auto">
                   {ex.name}
+                  {ex.part && <small className="plan-part">{ex.part}</small>}
                   {ex.note && <small dir="auto">{ex.note}</small>}
                 </span>
                 <span className="plan-target" dir="auto">

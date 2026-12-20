@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { answerCoachQuestion, getReport, runDailyCoach } from '../src/coach/daily.js';
 import { upcomingPlans } from '../src/coach/plan.js';
+import { muscleTargets } from '../src/coach/targets.js';
 import { userFor } from '../src/db.js';
 import { handleUserMessage } from '../src/log/handle.js';
 import { addDays, localDate } from '../src/time.js';
@@ -46,4 +47,12 @@ test('the coach rewrites today and moves the workout to tomorrow; the daily coac
   assert.equal(upcomingPlans(db, user.id, today)[tomorrow]!.title, 'Lower A');
   await runDailyCoach(db, user.id, tomorrow);
   assert.equal(getReport(db, user.id, tomorrow)!.content.today.title, 'Lower A', 'the plan set in chat wins');
+});
+
+test('the coach can set part targets from the chat', async () => {
+  const { db } = testDb();
+  const user = userFor(db, 'tom@example.com');
+  fakeClaude([{ reply: 'Side delts get 10-16 sets', sources: [], muscle_targets: { 'side delts': { min: 10, max: 16, reps: '12-20' } } }]);
+  await answerCoachQuestion(db, user, 'my side delts are lagging');
+  assert.equal(muscleTargets(db, user.id)['side delts']!.max, 16);
 });

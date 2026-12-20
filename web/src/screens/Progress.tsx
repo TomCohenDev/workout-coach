@@ -29,19 +29,84 @@ const range = (start: string) => {
 };
 
 /** Weekly hard sets per muscle, each against its own target band. Small muscles: suggested ranges only. */
-function MuscleSets({
+/** The parts of one split muscle, each with its sets and the coach's target (suggested, or not set yet). */
+function PartSets({
+  parts,
   now,
   before,
   targets,
 }: {
+  parts: string[];
   now: Record<string, number>;
   before: Record<string, number>;
   targets: Record<string, MuscleTarget>;
 }) {
+  const scale = Math.max(12, ...parts.flatMap((p) => [now[p] || 0, before[p] || 0, targets[p]?.max || 0]));
+  const pct = (v: number) => (100 * v) / scale + "%";
+  return (
+    <ul className="muscle-parts">
+      {parts.map((p) => {
+        const t = targets[p],
+          v = now[p] || 0,
+          tone = !t ? "dim" : v > t.max ? "amber" : v >= t.min ? "cyan" : "magenta";
+        return (
+          <li key={p}>
+            <span className="part-name" dir="auto">
+              <MuscleMap muscle={p} />
+              {p}
+            </span>
+            <div
+              className="track"
+              role="meter"
+              aria-label={p + " sets this week" + (t ? ", suggested " + t.min + " to " + t.max : "")}
+              aria-valuemin={0}
+              aria-valuemax={scale}
+              aria-valuenow={v}
+            >
+              {t && <span className="band practice" style={{ left: pct(t.min), width: pct(Math.max(0.5, t.max - t.min)) }} />}
+              <i className={tone} style={{ width: pct(v) }} />
+              {!!before[p] && <span className="last" style={{ left: pct(before[p]) }} />}
+            </div>
+            <b className={"muscle-value " + tone}>
+              {sets1(v)}
+              {t && <small className="muscle-target">/{t.min}–{t.max}</small>}
+            </b>
+            <small className="part-note" dir="auto">
+              {sets1(before[p] || 0)} last week ·{" "}
+              {t ? <>suggested {t.min}–{t.max} sets{t.reps ? <> · {t.reps} reps</> : null}{t.why ? <> · {t.why}</> : null}</> : "coach sets this"}
+            </small>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function MuscleSets({
+  now,
+  before,
+  targets,
+  parts = {},
+  nowParts = {},
+  beforeParts = {},
+}: {
+  now: Record<string, number>;
+  before: Record<string, number>;
+  targets: Record<string, MuscleTarget>;
+  parts?: Record<string, string[]>;
+  nowParts?: Record<string, number>;
+  beforeParts?: Record<string, number>;
+}) {
   const [open, toggle] = useState<string>();
   const target = (m: string) => targets[m] || fallback;
   const trained = (m: string) => (now[m] || 0) > 0 || (before[m] || 0) > 0;
-  const names = [...new Set([...Object.keys(targets), ...Object.keys(now), ...Object.keys(before)])];
+  const isPart = (m: string) => Object.values(parts).some((ps) => ps.includes(m));
+  const names = [...new Set([...Object.keys(targets), ...Object.keys(now), ...Object.keys(before)])].filter((m) => !isPart(m));
+  // A split muscle lists every part (untrained ones show the gap), plus old whole-muscle tags not split yet.
+  const partsOf = (m: string) => {
+    const legacy = m + " (not split yet)";
+    return [...(parts[m] || []), ...(nowParts[legacy] || beforeParts[legacy] ? [legacy] : [])];
+  };
   const bySets = (a: string, b: string) => (now[b] || 0) - (now[a] || 0) || a.localeCompare(b);
   const major = names.filter((m) => target(m).basis === "evidence").sort(bySets);
   // Small muscles show only when trained or when they have a real minimum, so they never read as a missed target.
@@ -70,6 +135,7 @@ function MuscleSets({
           <MuscleMap muscle={m} />
           {m}
           {coach && <span className="coach-tag">coach</span>}
+          {!!parts[m] && <span className="parts-tag">{parts[m].length} parts</span>}
         </button>
         <div
           className="track"
@@ -96,8 +162,15 @@ function MuscleSets({
             <p>
             {sets1(v)} sets this week · {sets1(before[m] || 0)} last week ·{" "}
             {soft ? "suggested" : "target"} {t.min}–{t.max}
+            {t.reps ? <> · {t.reps} reps</> : null}
             {coach && t.why ? <><br />Coach: {t.why}</> : null}
             </p>
+            {!!parts[m] && (
+              <>
+                <PartSets parts={partsOf(m)} now={nowParts} before={beforeParts} targets={targets} />
+                <small className="hint">A set can train several parts, so parts can add up to more than the muscle.</small>
+              </>
+            )}
           </div>
         )}
       </li>
@@ -302,6 +375,9 @@ export function Progress({
             now={stats.thisWeek.setsByMuscle || {}}
             before={stats.lastWeek.setsByMuscle || {}}
             targets={stats.targets || {}}
+            parts={stats.parts}
+            nowParts={stats.thisWeek.setsByPart}
+            beforeParts={stats.lastWeek.setsByPart}
           />
           <GoalCard profile={profile} />
           <PhysiqueCard />

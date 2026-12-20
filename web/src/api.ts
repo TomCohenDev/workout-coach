@@ -57,6 +57,8 @@ export type Week = {
   volumeByMuscle: Record<string, number>;
   /** Hard sets per muscle: 1 for the first-listed muscle of an exercise, 0.5 for each other muscle. */
   setsByMuscle?: Record<string, number>;
+  /** Hard sets per part of a split muscle ("side delts"); "<muscle> (not split yet)" for old whole-muscle tags. */
+  setsByPart?: Record<string, number>;
   /** Total kg lifted that week (sets × reps × kg). */
   volume?: number;
   weekStart?: string;
@@ -68,6 +70,8 @@ export type MuscleTarget = {
   /** evidence: research-backed band. practice: coaching convention only (small muscles). */
   basis: "evidence" | "practice";
   source: "default" | "coach";
+  /** Rep range the coach suggests, e.g. "12-20". */
+  reps?: string;
   why?: string;
 };
 export type Stats = {
@@ -75,6 +79,8 @@ export type Stats = {
   lastWeek: Week;
   /** Keys are lowercase muscle names, the same as setsByMuscle. */
   targets?: Record<string, MuscleTarget>;
+  /** Split muscles and their parts, in display order. */
+  parts?: Record<string, string[]>;
   prs: {
     exercise_id: number;
     name_en: string;
@@ -115,6 +121,8 @@ export type Report = {
       reps: string;
       target_kg?: number;
       note?: string;
+      /** The muscle part this exercise is mainly for, e.g. "side delts". */
+      part?: string;
     }[];
   };
   fixes: {
@@ -386,8 +394,9 @@ export const pretty = (d: string) =>
     month: "short",
     weekday: "short",
   });
-export const mock = import.meta.env.VITE_MOCK === "1";
+export const mock = import.meta.env?.VITE_MOCK === "1";
 export class ApiError extends Error {}
+class InterruptedResponse extends ApiError {}
 /** The server answered 401: the app shows the sign-in screen. */
 export class SignedOutError extends ApiError {}
 let onSignedOut: (() => void) | undefined;
@@ -409,7 +418,7 @@ async function request<T>(
   method = "GET",
   data?: unknown,
 ): Promise<T> {
-  if (import.meta.env.DEV && import.meta.env.VITE_MOCK === "1")
+  if (import.meta.env?.DEV && import.meta.env?.VITE_MOCK === "1")
     return (await import("./mock")).fixture(path, method, data) as T;
   const form = data instanceof FormData;
   const res = await fetch("/api/" + path, {
@@ -422,16 +431,23 @@ async function request<T>(
   try {
     value = raw ? JSON.parse(raw) : undefined;
   } catch {
-    throw new ApiError("Could not read response. Check your sign-in.");
+    // A gateway may return HTML even after the server has saved a message.
+    if (res.status !== 401 && res.status !== 403 && !res.redirected)
+      throw new InterruptedResponse("The server returned an unreadable response (" + res.status + ").");
+    if (res.redirected) throw new ApiError("Check your sign-in and try again.");
   }
   if (res.status === 401 && !path.startsWith("auth/") && !path.startsWith("setup/")) {
     onSignedOut?.();
     throw new SignedOutError(value?.error || "Not signed in");
   }
+  if (res.status >= 502 && res.status <= 504)
+    throw new InterruptedResponse("The server is temporarily unavailable.");
   if (!res.ok)
     throw new ApiError(
       value?.message || value?.error || "Request failed (" + res.status + ")",
     );
+  if (path === "messages" && !value?.result)
+    throw new InterruptedResponse("The message response was incomplete.");
   if (path.startsWith("messages")) {
     for (const m of Array.isArray(value)
       ? value
@@ -471,8 +487,24 @@ export const api = {
   today: () => request<TodayData>("today"),
   /** One AI chat: leave channel out and the server routes the message (log, coach question, profile, new exercise).
    * clientId makes a resend safe (the server logs it once); createdAt keeps an offline message on the day it was said. */
-  send: (text: string, channel?: Channel, opts: { clientId?: string; createdAt?: number } = {}) =>
-    request<ResponseData>("messages", "POST", { text, channel, ...opts }),
+  send: async (text: string, channel?: Channel, opts: { clientId?: string; createdAt?: number } = {}) =>
+    {
+      const post = () => request<ResponseData>("messages", "POST", { text, channel, ...opts });
+      try {
+        return await post();
+      } catch (error) {
+        // Only the unified log route deduplicates by clientId.
+        if (!opts.clientId || channel === "coach" ||
+            !(error instanceof InterruptedResponse || error instanceof TypeError)) throw error;
+        const history = await api.messages("all");
+        const saved = history.find(m => m.client_id === opts.clientId && m.role === "user");
+        if (!saved) return post();
+        const answer = history.find(m => m.id > saved.id && m.role === "assistant");
+        return { message: saved, result: answer
+          ? { type: "answer", reply: answer.text }
+          : { type: "pending" } } satisfies ResponseData;
+      }
+    },
   /** channel "all" is the whole conversation, 50 per page, oldest first; pass before=<id> for older pages. */
   messages: (channel: Channel | "all", before?: number) =>
     request<{ messages: Message[] }>(

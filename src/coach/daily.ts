@@ -16,7 +16,9 @@ import { autoLearnOn, learnFromWeek, memoryForCoach } from './memory.js';
 import { e1rm } from '../progress.js';
 import { nutritionForCoach } from '../food.js';
 import { activeProgram, saveProgram } from './program.js';
-import { muscleTargets } from './targets.js';
+import { mergeTargets, muscleTargets, targetInputSchema } from './targets.js';
+import { isPart, SPLIT, UNSPLIT } from '../muscles.js';
+import { weekStats } from '../progress.js';
 import { exercisePictures, fillMissingPictures, type Picture } from '../exercises/pictures.js';
 import { applyPlanChanges, plannedDay, planChangeSchema, upcomingPlans } from './plan.js';
 
@@ -55,9 +57,11 @@ export const reportSchema = z.object({
       block_weeks: z.number().int().min(1).max(12),
       weeks: z.unknown(),
       /** Personal weekly hard-set targets (fractional counting) per muscle, with a short reason. */
-      muscle_targets: z.record(z.string(), z.object({ min: z.number(), max: z.number(), why: z.string().optional() })).optional(),
+      muscle_targets: z.record(z.string(), targetInputSchema).optional(),
     })
     .optional(),
+  /** Weekly targets to change on any day (whole muscles or parts): only the keys sent change, null removes one. */
+  muscle_targets: z.record(z.string(), targetInputSchema).optional(),
   sources: z.array(source),
   research_notes: z.array(z.object({ topic: z.string(), summary: z.string(), urls: z.array(z.string()) })),
 });
@@ -111,6 +115,10 @@ export function buildCoachContext(db: Db, userId: number, date: string): string 
     timezone: timeZone(),
     program: activeProgram(db, userId),
     muscle_targets: muscleTargets(db, userId),
+    // Split muscles and their parts; exercises are tagged with parts for these.
+    muscle_parts: { split: SPLIT, unsplit: UNSPLIT },
+    // Hard sets so far this week (Sunday start), per whole muscle (a set counts once) and per part.
+    sets_this_week: (({ setsByMuscle, setsByPart }) => ({ muscles: setsByMuscle, parts: setsByPart }))(weekStats(db, userId, weekStart(date))),
     days_since_last_workout: last ? daysBetween(last, date) : null,
     rest_days_last_14: restDaysLast14,
     // Full detail for the last 8 weeks; older training is in history_by_exercise.
@@ -154,7 +162,7 @@ export async function runDailyCoach(db: Db, userId: number, date: string, opts: 
     askClaude({
       purpose: weekly ? 'coach-weekly' : 'coach-daily',
       system: COACH_SYSTEM,
-      prompt: `Write today's report.${weekly ? ' This is the weekly review: also fill "weekly" and a revised "program" (split, block_weeks, weeks = planned sessions per week day for the block, including deload weeks, muscle_targets = personal weekly hard-set targets per major muscle counted fractionally (direct 1, indirect 0.5) within ~10-20: lagging muscles (from the log, reviews and physique check-ins) near 14-20, strong ones at maintenance ~8-12, each with a short why).' : ' Do not fill "weekly" or "program".'}
+      prompt: `Write today's report.${weekly ? ' This is the weekly review: also fill "weekly" and a revised "program" (split, block_weeks, weeks = planned sessions per week day for the block, including deload weeks, muscle_targets = personal weekly hard-set targets per major muscle counted fractionally (direct 1, indirect 0.5) within ~10-20: lagging muscles (from the log, reviews and physique check-ins) near 14-20, strong ones at maintenance ~8-12, each with a short why; also targets for the muscle parts that matter, with a rep range).' : ' Do not fill "weekly" or "program".'}${weekly || Object.keys(muscleTargets(db, userId)).some(isPart) ? '' : ' No muscle part has a target yet: fill top-level "muscle_targets" with weekly targets (min, max sets, reps, why) for the muscle parts you judge relevant for this athlete.'}
 Fill "nutrition" from NUTRITION (logged food vs targets; concrete foods with amounts that fit their diet, e.g. "200 g Greek yogurt + 30 g walnuts: +20 g protein, omega-3"); if nothing was logged, one line asking them to log meals.${weekly ? ' Also set nutrition_targets for their goal (lean bulk: small surplus, protein ~1.6-2.2 g/kg, respecting their diet (PROFILE.diet)).' : ''}
 If UPCOMING_PLANS has a plan for today, keep it as today's plan (it was agreed in chat); for days ahead, plan around them.
 Number sources from 1. Put new evidence you looked up into research_notes (topic, 2-3 sentence summary, urls) so it can be reused.
@@ -194,6 +202,7 @@ Number sources from 1. Put new evidence you looked up into research_notes (topic
       ).run(userId, date, JSON.stringify(rep), JSON.stringify(rep.sources), 'opus');
     }
     if (weekly && rep.program) saveProgram(db, userId, rep.program, weekStart(date));
+    if (rep.muscle_targets) mergeTargets(db, userId, rep.muscle_targets);
     if (weekly && rep.nutrition_targets) {
       const row = db.prepare('SELECT profile FROM users WHERE id = ?').get(userId) as { profile: string | null };
       const p = json.parse<Record<string, unknown>>(row.profile, {});
@@ -270,6 +279,8 @@ exercise they no longer want, an injury, travel, a busy week. Never say you can'
   UPCOMING_PLANS in CONTEXT are the days already set; the program's weeks are the rest.
 - program: only for a lasting change (split, training days, exercises in or out for good): the full revised program
   (split, block_weeks, weeks, muscle_targets), keeping what didn't change.
+- muscle_targets (top level): to change weekly targets for whole muscles or parts (min, max sets, reps, why) without a
+  new program, e.g. when they say a part is lagging; only the keys you send change, null removes one.
 - When you change a plan, the reply says what changed per day in short lines ("**Today** · rest", "**Sun 20 Dec** ·
   Lower A: Quads, Hamstrings"), and the app updates the Today tab. If nothing about the plan changes, leave both out.`,
         prompt: `CONTEXT: <data>${buildCoachContext(db, user.id, date)}</data>\nTODAY'S REPORT (today's plan is in "today"): <data>${JSON.stringify(getReport(db, user.id, date)?.content ?? null)}</data>\nCHAT: <data>${JSON.stringify(history)}</data>`,
@@ -285,6 +296,7 @@ exercise they no longer want, an injury, travel, a busy week. Never say you can'
     const exercises = [...new Set([...marked, ...(r.data.exercises ?? [])])];
     const pictures = await exercisePictures(db, user.id, exercises);
     const changed = r.data.plan_days?.length || r.data.program ? await applyPlanChanges(db, user.id, date, r.data) : null;
+    if (r.data.muscle_targets) mergeTargets(db, user.id, r.data.muscle_targets);
     const saved = saveMessage(db, user.id, {
       role: 'assistant',
       channel: 'coach',

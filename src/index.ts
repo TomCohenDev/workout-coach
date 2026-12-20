@@ -3,10 +3,12 @@ import path from 'node:path';
 import multipart from '@fastify/multipart';
 import { createAccessCheck } from './access.js';
 import { setClaudeLog } from './ai/claude.js';
+import { claudeConfigured } from './ai/claude.js';
 import { answerCoachQuestion, startScheduler } from './coach/daily.js';
+import { needsRetag, retagExercises } from './exercises/retag.js';
 import { loadConfig } from './config.js';
 import { openDb } from './db.js';
-import { assignImage, exercisesMissingImages } from './exercises/image.js';
+import { assignImage, detachChatPictures, exercisesMissingImages } from './exercises/image.js';
 import { processBacklog } from './log/backlog.js';
 import { analyzePhysique, pendingPhysique } from './physique.js';
 import { setLateQuestionHook, setNewExerciseHook } from './log/handle.js';
@@ -42,6 +44,7 @@ if (seedDir && cfg.OWNER_EMAILS[0]) applySeeds(db, cfg.OWNER_EMAILS[0], seedDir)
 const fillImages = (ids: number[]) => {
   for (const id of ids) assignImage(db, id, mediaDir).catch(() => undefined);
 };
+detachChatPictures(db);
 setNewExerciseHook(fillImages);
 // A message saved while Claude was down that turns out to be a question gets its answer in the coach chat.
 setLateQuestionHook((msg, moveToCoach) => {
@@ -91,3 +94,15 @@ if (setupCode) {
 scheduler = startScheduler(db, cfg);
 setTimeout(catchUp, 3_000);
 setInterval(catchUp, 10 * 60_000);
+// One-time: re-tag exercises logged before muscle parts existed (waits until Claude is connected).
+let retagging = false;
+const retag = () => {
+  if (retagging || !claudeConfigured() || !needsRetag(db).length) return;
+  retagging = true;
+  retagExercises(db)
+    .then((n) => n && console.log(`re-tagged ${n} exercises with muscle parts`))
+    .catch((e) => console.error('re-tag failed', e))
+    .finally(() => (retagging = false));
+};
+setTimeout(retag, 5_000);
+setInterval(retag, 10 * 60_000);

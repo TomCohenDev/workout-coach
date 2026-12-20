@@ -117,3 +117,12 @@ export async function assignImage(db: Db, exerciseId: number, mediaDir: string):
 export function exercisesMissingImages(db: Db): number[] {
   return (db.prepare("SELECT id FROM exercises WHERE image_path IS NULL AND image_source = 'none'").all() as { id: number }[]).map((r) => r.id);
 }
+
+/** Explicit picture edits have separate files. Only detach photos copied from chat. */
+export function detachChatPictures(db: Db): void {
+  db.prepare(`UPDATE exercises SET image_source = 'none', image_path = NULL, image_frames = '[]'
+    WHERE image_source = 'photo' AND EXISTS (
+      SELECT 1 FROM messages m WHERE m.user_id = exercises.user_id AND m.role = 'user'
+        AND m.image_path = exercises.image_path
+    )`).run();
+}

@@ -1,4 +1,5 @@
 import { type Db, json } from '../db.js';
+import { mergeTargets, type TargetInput } from './targets.js';
 
 export interface Program {
   id: number;
@@ -7,7 +8,7 @@ export interface Program {
   block_weeks: number;
   weeks: unknown;
   status: 'active' | 'past';
-  muscle_targets?: Record<string, { min: number; max: number; why?: string }>;
+  muscle_targets?: Record<string, TargetInput>;
 }
 
 export function activeProgram(db: Db, userId: number): Program | null {
@@ -23,5 +24,7 @@ export function saveProgram(db: Db, userId: number, p: { split: string; block_we
   db.transaction(() => {
     db.prepare("UPDATE programs SET status = 'past' WHERE user_id = ? AND status = 'active'").run(userId);
     db.prepare('INSERT INTO programs (user_id, split, block_start, block_weeks, weeks) VALUES (?,?,?,?,?)').run(userId, p.split, blockStart, p.block_weeks, JSON.stringify({ weeks: p.weeks, muscle_targets: p.muscle_targets ?? {} }));
+    // Targets live in their own store and merge: a new block that leaves some out keeps them.
+    if (p.muscle_targets) mergeTargets(db, userId, p.muscle_targets);
   })();
 }

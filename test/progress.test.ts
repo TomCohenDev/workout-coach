@@ -50,3 +50,41 @@ test('sets logged without reps still give each day a top weight (and timed holds
   assert.equal(p!.topKg, 55);
   assert.equal(p!.bestSeconds, 40);
 });
+
+function week(db: any, userId: number, tags: string[], sets: number, date = '2026-12-14') {
+  const ex = db.prepare('insert into exercises (user_id,name_en,muscles) values (?,?,?)').run(userId, tags.join('+'), JSON.stringify(tags)).lastInsertRowid;
+  const s = db.prepare('insert into sessions (user_id,date) values (?,?)').run(userId, date).lastInsertRowid;
+  for (let i = 0; i < sets; i++) db.prepare('insert into sets (session_id,exercise_id,position,reps,weight_kg) values (?,?,?,?,?)').run(s, ex, i, 8, 50);
+}
+
+test('close-grip bench counts once for triceps', () => {
+  const { db, userId } = testDb();
+  week(db, userId, ['mid chest', 'triceps lateral head', 'triceps medial head'], 3);
+  const st = weekStats(db, userId, '2026-12-13');
+  assert.equal(st.setsByMuscle.chest, 3);
+  assert.equal(st.setsByMuscle.triceps, 1.5);
+  assert.equal(st.setsByPart['triceps lateral head'], 1.5);
+  assert.equal(st.setsByPart['triceps medial head'], 1.5);
+  assert.equal(st.setsByPart['mid chest'], 3);
+});
+
+test('legacy whole tag counts as not split yet', () => {
+  const { db, userId } = testDb();
+  week(db, userId, ['shoulders', 'triceps'], 2);
+  week(db, userId, ['side delts'], 3, '2026-12-15');
+  const st = weekStats(db, userId, '2026-12-13');
+  assert.equal(st.setsByMuscle.shoulders, 5);
+  assert.equal(st.setsByPart['side delts'], 3);
+  assert.equal(st.setsByPart['shoulders (not split yet)'], 2);
+  assert.equal(st.setsByPart['triceps (not split yet)'], 1);
+  assert.equal(st.setsByPart.lats, undefined);
+});
+
+test('old spellings count under the right muscle and part', () => {
+  const { db, userId } = testDb();
+  week(db, userId, ['Rear Delts', 'Rhomboids'], 2);
+  const st = weekStats(db, userId, '2026-12-13');
+  assert.equal(st.setsByMuscle.shoulders, 2);
+  assert.equal(st.setsByPart['rear delts'], 2);
+  assert.equal(st.setsByMuscle['middle back'], 1);
+});

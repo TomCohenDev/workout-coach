@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runDailyCoach, buildCoachContext } from '../src/coach/daily.js';
 import { activeProgram } from '../src/coach/program.js';
+import { muscleTargets } from '../src/coach/targets.js';
 import { fakeClaude } from './fake.js';
 import { testDb } from './helpers.js';
 
@@ -80,4 +81,34 @@ test('chat answers: markdown with [[Exercise]] markers; pictures for every marke
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test('daily report can set part targets', async () => {
+  const { db, userId } = testDb();
+  fakeClaude([report(true), { ...report(false), muscle_targets: { 'side delts': { min: 8, max: 12, reps: '12-20', why: 'lagging' } } }]);
+  await runDailyCoach(db, userId, '2026-12-13');
+  await runDailyCoach(db, userId, '2026-12-16');
+  assert.equal(muscleTargets(db, userId)['side delts']!.min, 8);
+});
+
+test('the daily prompt asks for part targets only until some exist', async () => {
+  const { db, userId } = testDb();
+  const f = fakeClaude([report(true), report(false), report(false)]);
+  await runDailyCoach(db, userId, '2026-12-13');
+  await runDailyCoach(db, userId, '2026-12-14');
+  assert.match(f.calls()[1]!.input, /No muscle part has a target yet/);
+  db.prepare("insert into muscle_targets (user_id, muscle, min, max) values (?, 'side delts', 8, 12)").run(userId);
+  await runDailyCoach(db, userId, '2026-12-15');
+  assert.doesNotMatch(f.calls()[2]!.input, /No muscle part has a target yet/);
+});
+
+test("coach context lists muscle parts and this week's sets", () => {
+  const { db, userId } = testDb();
+  const ex = db.prepare(`insert into exercises (user_id,name_en,muscles) values (?, 'Lateral Raise', '["side delts"]')`).run(userId).lastInsertRowid;
+  const s = db.prepare("insert into sessions (user_id,date) values (?, '2026-12-14')").run(userId).lastInsertRowid;
+  db.prepare('insert into sets (session_id,exercise_id,position,reps,weight_kg) values (?,?,0,12,10)').run(s, ex);
+  const ctx = JSON.parse(buildCoachContext(db, userId, '2026-12-16'));
+  assert.equal(ctx.muscle_parts.split.shoulders.length, 3);
+  assert.equal(ctx.sets_this_week.parts['side delts'], 1);
+  assert.equal(ctx.sets_this_week.muscles.shoulders, 1);
 });

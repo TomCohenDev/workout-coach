@@ -1,5 +1,6 @@
 import { type Db, json } from './db.js';
 import { addDays } from './time.js';
+import { SPLIT, canonicalMuscle, isPart, notSplitKey, wholeOf } from './muscles.js';
 
 export interface SetLike {
   exercise_id?: number;
@@ -69,8 +70,13 @@ export interface WeekStats {
   sessions: number;
   sets: number;
   volumeByMuscle: Record<string, number>;
-  /** Hard sets per muscle this week (primary muscle counts 1, others 0.5), to compare with ~10-20 sets targets. */
+  /**
+   * Hard sets per whole muscle this week (first-listed tag counts 1, others 0.5), to compare with ~10-20 sets targets.
+   * A set counts once per whole muscle: the highest credit among that muscle's parts on the exercise.
+   */
   setsByMuscle: Record<string, number>;
+  /** Hard sets per part of a split muscle; whole-name tags of a split muscle show as "<muscle> (not split yet)". */
+  setsByPart: Record<string, number>;
   volume: number;
 }
 
@@ -85,14 +91,25 @@ export function weekStats(db: Db, userId: number, start: string): WeekStats {
   const days = [...new Set(rows.map((r) => r.date))];
   const volumeByMuscle: Record<string, number> = {};
   const setsByMuscle: Record<string, number> = {};
+  const setsByPart: Record<string, number> = {};
   let volume = 0;
   for (const r of rows) {
-    const muscles = json.parse<string[]>(r.muscles, []);
+    const tags = json.parse<string[]>(r.muscles, []).map(canonicalMuscle);
     volume += setVolume(r);
-    for (const m of muscles.length ? muscles : ['other']) volumeByMuscle[m] = (volumeByMuscle[m] ?? 0) + setVolume(r);
-    (muscles.length ? muscles : ['other']).forEach((m, i) => (setsByMuscle[m] = (setsByMuscle[m] ?? 0) + (i === 0 ? 1 : 0.5)));
+    const whole: Record<string, number> = {};
+    (tags.length ? tags : ['other']).forEach((m, i) => {
+      const credit = i === 0 ? 1 : 0.5;
+      const w = wholeOf(m);
+      whole[w] = Math.max(whole[w] ?? 0, credit);
+      const part = isPart(m) ? m : m in SPLIT ? notSplitKey(m) : null;
+      if (part) setsByPart[part] = (setsByPart[part] ?? 0) + credit;
+    });
+    for (const [w, credit] of Object.entries(whole)) {
+      setsByMuscle[w] = (setsByMuscle[w] ?? 0) + credit;
+      volumeByMuscle[w] = (volumeByMuscle[w] ?? 0) + setVolume(r);
+    }
   }
-  return { weekStart: start, days, sessions: days.length, sets: rows.length, volumeByMuscle, setsByMuscle, volume };
+  return { weekStart: start, days, sessions: days.length, sets: rows.length, volumeByMuscle, setsByMuscle, setsByPart, volume };
 }
 
 export interface SeriesPoint {

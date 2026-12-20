@@ -19,6 +19,25 @@ const REGIONS: Record<string, { front?: string[]; back?: string[] }> = {
   traps: { back: ["trapezius"] },
   "lower back": { back: ["lower-back"] },
   neck: { front: ["neck"] },
+  // Parts of split muscles: the closest region of the outline (it has no shapes for single heads).
+  "front delts": { front: ["front-deltoids"] },
+  "side delts": { front: ["front-deltoids"], back: ["back-deltoids"] },
+  "rear delts": { back: ["back-deltoids"] },
+  "upper chest": { front: ["chest"] },
+  "mid chest": { front: ["chest"] },
+  "biceps long head": { front: ["biceps"] },
+  "biceps short head": { front: ["biceps"] },
+  brachialis: { front: ["biceps"] },
+  "triceps long head": { back: ["triceps"] },
+  "triceps lateral head": { back: ["triceps"] },
+  "triceps medial head": { back: ["triceps"] },
+  "neck flexors": { front: ["neck"] },
+  "neck lateral": { front: ["neck"] },
+  "neck extensors": { back: ["trapezius"] },
+  gastrocnemius: { back: ["calves"], front: ["calves"] },
+  soleus: { back: ["left-soleus", "right-soleus"] },
+  abs: { front: ["abs"] },
+  obliques: { front: ["obliques"] },
 };
 
 function Body({ regions, lit, title }: { regions: Region[]; lit: string[]; title: string }) {

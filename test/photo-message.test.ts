@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { detachChatPictures, exercisesMissingImages } from '../src/exercises/image.js';
 import { handlePhotoMessage } from '../src/photo-message.js';
 import { dayNutrition } from '../src/food.js';
 import { userFor } from '../src/db.js';
@@ -24,14 +25,22 @@ test('a photo of supplements is logged as food with micronutrients from the labe
   assert.ok(day.meals[0]!.photo_path);
 });
 
-test('a photo of a machine names the exercise and becomes its picture', async () => {
-  fakeClaude([{ kind: 'machine', reply: 'That is a pec deck', machine: { exercise_en: 'Pec Deck Fly', exercise_he: 'פרפר', muscles: ['chest'], equipment: 'machine', kind: 'weight', confident: true } }]);
+test('chat photos identify exercises and use library demonstrations', async (t) => {
+  fakeClaude([{ kind: 'machine', reply: 'That is a cable fly', machine: { exercise_en: 'Cable Rear Delt Fly', exercise_he: 'פרפר', muscles: ['chest'], equipment: 'cable', kind: 'weight', confident: true } }]);
   const { db } = testDb();
   const user = userFor(db, 'tom@example.com');
+  t.mock.method(globalThis, 'fetch', async () => new Response('demo'));
   const r = await handlePhotoMessage(db, user, mkdtempSync(path.join(tmpdir(), 'm-')), [jpg], '', new Date());
   assert.equal(r.type, 'machine');
-  const ex = db.prepare("select image_source from exercises where name_en = 'Pec Deck Fly'").get() as any;
-  assert.equal(ex.image_source, 'photo');
+  const read = () => db.prepare('SELECT * FROM exercises WHERE id = ?').get(r.exerciseId) as any;
+  for (let i = 0; i < 100 && !read().image_path; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(read().image_path, 'library/Cable_Rear_Delt_Fly-0.jpg');
+  db.prepare("UPDATE exercises SET image_source = 'photo', image_path = (SELECT image_path FROM messages WHERE role = 'user')").run();
+  detachChatPictures(db);
+  assert.deepEqual(exercisesMissingImages(db), [r.exerciseId]);
+  db.prepare("UPDATE exercises SET image_source = 'photo', image_path = 'photos/manual.jpg'").run();
+  detachChatPictures(db);
+  assert.equal(read().image_path, 'photos/manual.jpg');
 });
 
 test('a photo the AI is not sure is an exercise never creates one; it asks instead', async () => {

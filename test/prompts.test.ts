@@ -20,3 +20,10 @@ test('the profile can hold a country', () => {
   const p = profileSchema.parse({ goal: 'strength', days_per_week: 3, injuries: 'none', equipment: 'gym', working_weights: [], country: 'Canada' });
   assert.equal(p.country, 'Canada');
 });
+
+test('exercise tagging and the coach use muscle parts', () => {
+  assert.match(PARSE_SYSTEM, /side delts/);
+  assert.match(PARSE_SYSTEM, /triceps long head/);
+  assert.match(COACH_SYSTEM, /muscle_parts/);
+  assert.match(readFileSync('src/photo-message.ts', 'utf8'), /muscleVocabulary\(\)/);
+});

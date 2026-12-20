@@ -22,6 +22,7 @@ import { handleUserMessage, saveMessage } from '../log/handle.js';
 import { e1rm, exerciseSeries, weekStats } from '../progress.js';
 import { getReview, listReviews, runDailyReview } from '../coach/review.js';
 import { muscleTargets } from '../coach/targets.js';
+import { SPLIT } from '../muscles.js';
 import { listMemory, retireMemory } from '../coach/memory.js';
 import { addPhysiquePhotos, analyzePhysique, listPhysique } from '../physique.js';
 import { listBodyweight, updateProfile } from '../bodyweight.js';
@@ -76,9 +77,9 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     };
   });
 
-  // Replies within ~25 s: Cloudflare cuts requests at 100 s and the Claude queue may be busy with the coach. Work that
+  // Replies within ~5 s: Cloudflare cuts requests at 100 s and the Claude queue may be busy with the coach. Work that
   // takes longer carries on in the background; the client sees "pending" and polls /api/today and /api/messages.
-  const REPLY_WITHIN_MS = 25_000;
+  const REPLY_WITHIN_MS = 5_000;
   const within = <T>(p: Promise<T>, fallback: T) => Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fallback), REPLY_WITHIN_MS))]);
   const answerOf = (m: { text: string; parsed: string | null }) => ({ type: 'answer' as const, reply: m.text, sources: json.parse<{ sources?: unknown[] }>(m.parsed, {}).sources ?? [] });
 
@@ -323,7 +324,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       if (prev !== undefined && e > prev && r.date >= since) prs.push({ exercise_id: r.exercise_id, name_en: r.name_en, image_path: r.image_path, date: r.date, reps: r.reps, weight_kg: load, e1rm: e });
       if (prev === undefined || e > prev) best.set(r.exercise_id, e);
     }
-    return { thisWeek: weekStats(db, req.user.id, start), lastWeek: weekStats(db, req.user.id, addDays(start, -7)), prs: prs.reverse().slice(0, 20), targets: muscleTargets(db, req.user.id) };
+    return { thisWeek: weekStats(db, req.user.id, start), lastWeek: weekStats(db, req.user.id, addDays(start, -7)), prs: prs.reverse().slice(0, 20), targets: muscleTargets(db, req.user.id), parts: SPLIT };
   });
 
   app.get('/api/coach/reports', async (req) => {

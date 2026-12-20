@@ -211,7 +211,7 @@ export default function App() {
     scrollAfter.current = true;
     const { result, message } = r;
     if ("type" in result && result.type === "pending") {
-      awaiting.current = { afterId: Math.max(message?.id ?? 0, ...messages.map((m) => m.id)), text: sentText ?? message?.text };
+      awaiting.current = { afterId: message?.id ?? Math.max(0, ...messages.map((m) => m.id)), text: sentText ?? message?.text };
       setAwaiting(true);
     }
     const { text, warn } = replyOf(r, data?.claudeReady);
@@ -491,6 +491,8 @@ export default function App() {
     sets: g.sets.map((s) => data?.sessions.flatMap((x) => x.sets).find((x) => x.id === s.id) || s),
   }));
   const aiDown = !!data?.pending && data.claudeReady === false;
+  // The HTTP request can finish while the coach continues in the background.
+  const thinking = !!busy || !!data?.answering || (!aiDown && (isAwaiting || !!data?.pending));
   // The reply's exercise pictures live on its saved message (they arrive with the next refresh).
   const replyMessage = exchange?.reply
     ? [...messages].reverse().find((m) => m.role === "assistant" && m.text === exchange.reply)
@@ -627,9 +629,9 @@ export default function App() {
                     </p>
                   </>
                 )}
-                {busy && (
+                {thinking && (
                   <>
-                    {!arrived && (
+                    {busy && !arrived && (
                       <p className="bubble user" dir="auto">
                         {busy}
                       </p>
@@ -665,6 +667,7 @@ export default function App() {
   // Pick up a newer deploy by itself: reload when nothing is in progress, otherwise offer an Update button.
   const busyRef = useRef(false);
   busyRef.current =
+    thinking ||
     staged.length > 0 ||
     !!photoBusy ||
     !!(document.activeElement instanceof HTMLTextAreaElement && document.activeElement.value.trim());
@@ -718,7 +721,7 @@ export default function App() {
                 exchange={exchange}
                 pictures={replyPictures}
                 expanded={expanded}
-                busy={!!busy}
+                busy={thinking}
                 card={card}
                 pin={() => pin(true)}
                 expand={() => {
